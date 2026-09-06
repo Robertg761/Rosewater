@@ -44,7 +44,7 @@ export default function LogEntryScreen() {
   const keyboard = useKeyboardHeight();
 
   const [date, setDate] = useState(route.params?.date ?? today());
-  const [types, setTypes] = useState<string[]>(['wash']);
+  const [types, setTypes] = useState<string[]>(['shampoo_condition']);
   const [rating, setRating] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [products, setProducts] = useState<Product[]>([]);
