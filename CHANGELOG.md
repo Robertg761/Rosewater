@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.1] - 2026-09-06
+
+### Changed
+- **Shampoo/Condition By Default**: New log entries now start with "Shampoo/Condition" selected instead of "Shampoo wash", so the usual routine is one tap away.
+
 ## [1.3.0] - 2026-08-17
 
 ### Added
