@@ -9,9 +9,10 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation, CompositeNavigationProp } from '@react-navigation/native';
+import { useNavigation, CompositeNavigationProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { useDailyRefresh } from '../useDailyRefresh';
 import * as db from '../db';
 import { monthName, today, formatDateLong, relativeDay } from '../dates';
 import { entryTypeMeta, entryTypesLabel, font, Palette, primaryEntryType, S, type } from '../theme';
@@ -63,7 +64,7 @@ export default function CalendarScreen() {
     setVitaminDates(db.vitaminDatesForMonth(year, month));
   }, [year, month]);
 
-  useFocusEffect(reload);
+  useDailyRefresh(reload);
 
   // Cross-fade the grid whenever the month changes so the swap doesn't snap.
   const fade = useRef(new Animated.Value(1)).current;
@@ -135,7 +136,7 @@ export default function CalendarScreen() {
         subtitle={`${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} in ${monthName(month)}`}
         right={
           !isThisMonth || selectedDate !== today() ? (
-            <IconButton name="calendar-today" onPress={jumpToToday} />
+            <IconButton label="Go to today" name="calendar-today" onPress={jumpToToday} />
           ) : undefined
         }
       />
@@ -143,7 +144,7 @@ export default function CalendarScreen() {
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <Card style={styles.calendarCard}>
           <View style={styles.monthRow}>
-            <PressableScale onPress={() => shiftMonth(-1)} scaleTo={0.85} hitSlop={6}>
+            <PressableScale accessibilityLabel="Previous month" onPress={() => shiftMonth(-1)} scaleTo={0.85} hitSlop={6}>
               <View style={styles.monthBtn}>
                 <Icon name="chevron-left" size={22} color={theme.accent} />
               </View>
@@ -151,7 +152,7 @@ export default function CalendarScreen() {
             <Text style={styles.monthTitle}>
               {monthName(month)} {year}
             </Text>
-            <PressableScale onPress={() => shiftMonth(1)} scaleTo={0.85} hitSlop={6}>
+            <PressableScale accessibilityLabel="Next month" onPress={() => shiftMonth(1)} scaleTo={0.85} hitSlop={6}>
               <View style={styles.monthBtn}>
                 <Icon name="chevron-right" size={22} color={theme.accent} />
               </View>
@@ -180,6 +181,9 @@ export default function CalendarScreen() {
               return (
                 <Pressable
                   key={i}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={`${formatDateLong(date)}, ${dayList.length} entries${hasVitamins ? ', vitamins recorded' : ''}`}
                   style={{ width: cellW, height: cellH, alignItems: 'center', paddingTop: 3 }}
                   onPress={() => {
                     haptic.select();
@@ -249,21 +253,28 @@ export default function CalendarScreen() {
                 <Text style={styles.dayTitle}>{relativeDay(selectedDate)}</Text>
                 <Text style={styles.dayDate}>{formatDateLong(selectedDate)}</Text>
               </View>
-              <IconButton
+              {selectedDate <= today() && <IconButton
+                label="Add entry"
                 name="plus"
                 onPress={() => navigation.navigate('LogEntry', { date: selectedDate })}
-              />
+              />}
             </View>
+            {vitaminDates.has(selectedDate) && (
+              <TextButton
+                label={`Vitamins · ${db.vitaminsCheckedOn(selectedDate).size} recorded`}
+                onPress={() => navigation.navigate('Vitamins', { date: selectedDate === today() ? undefined : selectedDate })}
+              />
+            )}
 
             {dayEntries.length === 0 ? (
               <Card style={styles.emptyDayCard}>
                 <Icon name="calendar-blank-outline" size={22} color={theme.textFaint} />
-                <Text style={styles.emptyDayText}>Nothing logged this day.</Text>
-                <TextButton
+                <Text style={styles.emptyDayText}>{selectedDate > today() ? 'You can log activities on this day when it arrives.' : 'No hair activities recorded.'}</Text>
+                {selectedDate <= today() && <TextButton
                   label="Add an entry"
                   icon="plus"
                   onPress={() => navigation.navigate('LogEntry', { date: selectedDate })}
-                />
+                />}
               </Card>
             ) : (
               dayEntries.map((e) => {

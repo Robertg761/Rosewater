@@ -20,7 +20,7 @@
       },
       "versionCode": 6,
       "predictiveBackGestureEnabled": false,
-      "permissions": [
+      "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
       ],
       "package": "com.robertg761.rosewater"
@@ -47,6 +47,7 @@
       [
         "expo-image-picker",
         {
+          "microphonePermission": false,
           "photosPermission": "Allow access to your photos so you can add hair progress pictures.",
           "cameraPermission": "Allow camera access so you can take hair progress pictures."
         }

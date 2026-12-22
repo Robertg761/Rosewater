@@ -1,9 +1,10 @@
 import React, { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect, useNavigation, CompositeNavigationProp } from '@react-navigation/native';
+import { useNavigation, CompositeNavigationProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useDailyRefresh } from '../useDailyRefresh';
 import * as db from '../db';
 import { today, daysBetween, formatDateShort, formatDateLong, greeting, relativeDay } from '../dates';
 import { entryTypeMeta, entryTypesLabel, font, Palette, primaryEntryType, R, S, shadow, type, WASH_TYPES } from '../theme';
@@ -21,7 +22,7 @@ import {
   SectionTitle,
   StarRow,
 } from '../components/ui';
-import { EntryWithDetails, RootStackParamList, TabParamList } from '../types';
+import { Entry, EntryWithDetails, RootStackParamList, TabParamList } from '../types';
 
 type Nav = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList, 'Home'>,
@@ -29,7 +30,7 @@ type Nav = CompositeNavigationProp<
 >;
 
 interface Stats {
-  wash: EntryWithDetails | null;
+  wash: Entry | null;
   deep: string | null;
   trim: string | null;
   recent: EntryWithDetails[];
@@ -46,23 +47,23 @@ export default function HomeScreen() {
   const styles = useThemedStyles(createStyles);
   const [stats, setStats] = useState<Stats | null>(null);
 
-  useFocusEffect(
+  useDailyRefresh(
     useCallback(() => {
       const t = today();
       const vitamins = db.listVitamins();
       const checked = db.vitaminsCheckedOn(t);
-      const entries = db.listEntries(200);
-      const photos = db.listPhotos();
+      const entries = db.listEntries(4);
+      const photos = db.photoSummary();
       setStats({
-        wash: entries.find((e) => e.types.some((t) => WASH_TYPES.includes(t))) ?? null,
-        deep: db.lastDateOfTypes(['deep']),
-        trim: db.lastDateOfTypes(['trim']),
-        recent: entries.slice(0, 4),
+        wash: db.latestEntryOfTypes(WASH_TYPES),
+        deep: db.latestEntryOfTypes(['deep'])?.date ?? null,
+        trim: db.latestEntryOfTypes(['trim'])?.date ?? null,
+        recent: entries,
         vitaminsDone: vitamins.filter((v) => checked.has(v.id)).length,
         vitaminsTotal: vitamins.length,
         streak: db.vitaminStreak(t),
-        photoCount: photos.length,
-        lastPhoto: photos[0]?.date ?? null,
+        photoCount: photos.count,
+        lastPhoto: photos.latest,
       });
     }, [])
   );
@@ -129,7 +130,7 @@ export default function HomeScreen() {
         </AnimatedIn>
 
         <AnimatedIn delay={150}>
-          <Card onPress={() => navigation.navigate('Vitamins')} style={styles.quickCard}>
+          <Card onPress={() => navigation.navigate('Vitamins', { date: undefined })} style={styles.quickCard}>
             <ProgressRing
               progress={vitaminProgress}
               size={52}
@@ -222,7 +223,7 @@ export default function HomeScreen() {
 }
 
 /** Headline metric: how long since the last wash, with the entry that set it. */
-function WashHero({ days, entry }: { days: number | null; entry: EntryWithDetails | null }) {
+function WashHero({ days, entry }: { days: number | null; entry: Entry | null }) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const meta = entry ? entryTypeMeta[primaryEntryType(entry.types)] ?? entryTypeMeta.other : null;

@@ -108,17 +108,16 @@ export default function LogEntryScreen() {
   };
 
   const save = () => {
-    const data = { date, types, rating, note: note.trim() };
-    const productIds = [...selectedProducts];
-    let id: number;
-    if (entryId != null) {
-      db.updateEntry(entryId, data, productIds);
-      id = entryId;
-    } else {
-      id = db.insertEntry(data, productIds);
+    if (savedRef.current) return;
+    if (date > today()) {
+      appAlert('Future date', 'Choose today or an earlier date to save this activity.');
+      return;
     }
-    for (const uri of newPhotoUris) {
-      db.insertPhoto({ date, uri, note: '', entryId: id });
+    try {
+      db.saveEntry(entryId, { date, types, rating, note: note.trim() }, [...selectedProducts], newPhotoUris);
+    } catch {
+      appAlert('Could not save entry', 'Your changes are still here. Check available storage and try again.');
+      return;
     }
     savedRef.current = true;
     haptic.success();
@@ -127,16 +126,23 @@ export default function LogEntryScreen() {
 
   const remove = () => {
     if (entryId == null) return;
-    appAlert('Delete entry?', 'This removes the entry from your history.', [
+    const confirm = (withPhotos: boolean) => {
+      try {
+        db.deleteEntry(entryId, withPhotos);
+      } catch {
+        appAlert('Could not delete entry', 'Please try again.');
+        return;
+      }
+      if (withPhotos) photoUris.forEach(removeStoredPhoto);
+      navigation.goBack();
+    };
+    const linked = photoUris.length > 0;
+    appAlert('Delete entry?', linked
+      ? 'Deleting only the entry keeps its pictures in Progress Photos. Deleting both is permanent.'
+      : 'This removes the entry from your history.', [
       { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          db.deleteEntry(entryId);
-          navigation.goBack();
-        },
-      },
+      { text: linked ? 'Delete entry only' : 'Delete', style: 'destructive', onPress: () => confirm(false) },
+      ...(linked ? [{ text: 'Delete entry and photos', style: 'destructive' as const, onPress: () => confirm(true) }] : []),
     ]);
   };
 
@@ -155,7 +161,7 @@ export default function LogEntryScreen() {
         compact
         right={
           entryId != null ? (
-            <IconButton name="trash-can-outline" onPress={remove} color={theme.danger} />
+            <IconButton label="Delete entry" name="trash-can-outline" onPress={remove} color={theme.danger} />
           ) : undefined
         }
       />
@@ -168,7 +174,7 @@ export default function LogEntryScreen() {
         >
           <SectionTitle>Date</SectionTitle>
           <Card style={styles.dateCard}>
-            <PressableScale onPress={() => setDate(addDays(date, -1))} scaleTo={0.85} hitSlop={6}>
+            <PressableScale accessibilityLabel="Previous day" onPress={() => setDate(addDays(date, -1))} scaleTo={0.85} hitSlop={6}>
               <View style={styles.dateBtn}>
                 <Icon name="chevron-left" size={22} color={theme.accent} />
               </View>
@@ -184,11 +190,12 @@ export default function LogEntryScreen() {
               )}
             </View>
             <PressableScale
-              onPress={() => !isToday && setDate(addDays(date, 1))}
+              accessibilityLabel="Next day" disabled={date >= today()}
+              onPress={() => setDate(addDays(date, 1))}
               scaleTo={0.85}
               hitSlop={6}
             >
-              <View style={[styles.dateBtn, isToday && { opacity: 0.3 }]}>
+              <View style={[styles.dateBtn, date >= today() && { opacity: 0.3 }]}>
                 <Icon name="chevron-right" size={22} color={theme.accent} />
               </View>
             </PressableScale>
@@ -252,6 +259,7 @@ export default function LogEntryScreen() {
                 <Image source={{ uri }} style={styles.photoThumb} />
                 {isNew && (
                   <PressableScale
+                    accessibilityLabel="Remove new photo"
                     onPress={() => dropNewPhoto(uri)}
                     scaleTo={0.85}
                     style={styles.photoRemove}

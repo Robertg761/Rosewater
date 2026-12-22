@@ -190,6 +190,9 @@ export function AnimatedIn({
  */
 export function PressableScale({
   children,
+  accessibilityLabel,
+  accessibilityRole,
+  accessibilityState,
   onPress,
   onLongPress,
   disabled,
@@ -199,6 +202,9 @@ export function PressableScale({
   hapticOnPress = true,
   hitSlop,
 }: {
+  accessibilityLabel?: string;
+  accessibilityRole?: 'button' | 'checkbox';
+  accessibilityState?: { checked?: boolean; selected?: boolean };
   children: React.ReactNode;
   onPress?: () => void;
   onLongPress?: () => void;
@@ -221,6 +227,9 @@ export function PressableScale({
   return (
     <Animated.View style={[{ transform: [{ scale }] }, style]}>
       <Pressable
+        accessibilityLabel={accessibilityLabel}
+        accessibilityRole={accessibilityRole ?? 'button'}
+        accessibilityState={{ ...accessibilityState, disabled }}
         disabled={disabled}
         hitSlop={hitSlop}
         onPressIn={() => to(scaleTo)}
@@ -247,12 +256,18 @@ export function PressableScale({
 
 export function Card({
   children,
+  accessibilityLabel,
+  accessibilityRole,
+  accessibilityState,
   style,
   onPress,
   onLongPress,
   padded = true,
   level = 1,
 }: {
+  accessibilityLabel?: string;
+  accessibilityRole?: 'button' | 'checkbox';
+  accessibilityState?: { checked?: boolean; selected?: boolean };
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
@@ -269,7 +284,11 @@ export function Card({
   );
   if (!onPress && !onLongPress) return body;
   return (
-    <PressableScale onPress={onPress} onLongPress={onLongPress} scaleTo={0.985}>
+    <PressableScale
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole={accessibilityRole}
+      accessibilityState={accessibilityState}
+      onPress={onPress} onLongPress={onLongPress} scaleTo={0.985}>
       {body}
     </PressableScale>
   );
@@ -338,7 +357,7 @@ export function ScreenHeader({
     >
       <View style={styles.headerRow}>
         {onBack != null && (
-          <PressableScale onPress={onBack} scaleTo={0.88} style={{ marginRight: S.xs }}>
+          <PressableScale accessibilityLabel="Go back" onPress={onBack} scaleTo={0.88} style={{ marginRight: S.xs }}>
             <View style={styles.headerBack}>
               <Icon name={backIcon} size={backIcon === 'close' ? 21 : 26} color={theme.text} />
             </View>
@@ -432,6 +451,7 @@ export function PrimaryButton({
 
 /** Circular icon button used in headers and photo overlays. */
 export function IconButton({
+  label,
   name,
   onPress,
   size = 38,
@@ -439,6 +459,7 @@ export function IconButton({
   background,
   style,
 }: {
+  label: string;
   name: string;
   onPress: () => void;
   size?: number;
@@ -448,7 +469,7 @@ export function IconButton({
 }) {
   const theme = useTheme();
   return (
-    <PressableScale onPress={onPress} scaleTo={0.86} style={style}>
+    <PressableScale accessibilityLabel={label} onPress={onPress} scaleTo={0.86} style={style}>
       <View
         style={{
           width: size,
@@ -636,6 +657,9 @@ export function Chip({
   return (
     <Animated.View style={{ transform: [{ scale }], marginRight: S.sm, marginBottom: S.sm }}>
       <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={label}
+        accessibilityState={{ checked: selected }}
         onPress={handlePress}
         style={[
           styles.chip,
@@ -699,7 +723,7 @@ export function Badge({
  * Rating
  * ------------------------------------------------------------------ */
 
-function Star({ filled, size, onPress }: { filled: boolean; size: number; onPress?: () => void }) {
+function Star({ rating, selected, filled, size, onPress }: { rating: number; selected: boolean; filled: boolean; size: number; onPress?: () => void }) {
   const theme = useTheme();
   const scale = useRef(new Animated.Value(1)).current;
   const wasFilled = useRef(filled);
@@ -715,7 +739,11 @@ function Star({ filled, size, onPress }: { filled: boolean; size: number; onPres
   }, [filled]);
 
   return (
-    <Pressable disabled={!onPress} onPress={onPress} hitSlop={6}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${rating} of 5 stars`}
+      accessibilityState={{ selected, disabled: !onPress }}
+      disabled={!onPress} onPress={onPress} hitSlop={6}>
       <Animated.View style={{ transform: [{ scale }] }}>
         <Icon
           name={filled ? 'star' : 'star-outline'}
@@ -743,6 +771,8 @@ export function RatingStars({
       {[1, 2, 3, 4, 5].map((n) => (
         <Star
           key={n}
+          rating={n}
+          selected={n === value}
           filled={value != null && n <= value}
           size={size}
           onPress={
@@ -957,6 +987,7 @@ export function Sheet({
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>{title}</Text>
             <IconButton
+              label="Close"
               name="close"
               onPress={onClose}
               size={32}

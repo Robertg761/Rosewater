@@ -7,9 +7,10 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { useDailyRefresh } from '../useDailyRefresh';
 import * as db from '../db';
-import { addDays, formatDateShort, relativeDay, today } from '../dates';
+import { addDays, formatDate, formatDateShort, relativeDay, today } from '../dates';
 import { font, Palette, R, S, type } from '../theme';
 import { useTheme, useThemedStyles } from '../ThemeContext';
 import {
@@ -30,14 +31,18 @@ import {
   useKeyboardHeight,
 } from '../components/ui';
 import { appAlert } from '../components/dialog';
-import { Vitamin } from '../types';
+import { TabParamList, Vitamin } from '../types';
 
 const SUGGESTIONS = ['Biotin', 'Iron', 'Vitamin D', 'Zinc', 'Multivitamin', 'Omega-3', 'Collagen'];
 
-export default function VitaminsScreen() {
+export default function VitaminsScreen({ route, navigation }: BottomTabScreenProps<TabParamList, 'Vitamins'>) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
-  const [date, setDate] = useState(today());
+  // An absent date follows today. Only an explicit backfill pins the checklist.
+  const selected = route.params?.date;
+  const date = selected && selected < today() ? selected : today();
+  const isToday = date === today();
+  const setDate = (day: string) => navigation.setParams({ date: day < today() ? day : undefined });
   const [vitamins, setVitamins] = useState<Vitamin[]>([]);
   const [allVitamins, setAllVitamins] = useState<Vitamin[]>([]);
   const [checked, setChecked] = useState<Set<number>>(new Set());
@@ -47,21 +52,29 @@ export default function VitaminsScreen() {
   const keyboard = useKeyboardHeight();
 
   const reload = useCallback(() => {
-    setVitamins(db.listVitamins(!managing));
+    setVitamins(managing && isToday ? db.listVitamins(false) : db.vitaminsForDate(date));
     setAllVitamins(db.listVitamins(false));
     setChecked(db.vitaminsCheckedOn(date));
     setStreak(db.vitaminStreak(today()));
-  }, [date, managing]);
+  }, [date, managing, isToday]);
 
-  useFocusEffect(reload);
+  useDailyRefresh(reload);
+  useEffect(() => { if (!isToday) setManaging(false); }, [isToday]);
+  const legacy = date < db.getSetting('rosterStart', today());
+  const otherItems = allVitamins.filter(v => !vitamins.some(item => item.id === v.id));
 
-  const activeVitamins = vitamins.filter((v) => v.active === 1);
+  const activeVitamins = vitamins.filter((v) => !isToday || v.active === 1);
   const done = activeVitamins.filter((v) => checked.has(v.id)).length;
   const total = activeVitamins.length;
   const allDone = total > 0 && done === total;
 
   const toggle = (v: Vitamin) => {
-    const isChecked = checked.has(v.id);
+    if (!selected && date !== today()) {
+      reload();
+      appAlert('New day', 'The checklist has refreshed. Check the item again for today.');
+      return;
+    }
+    const isChecked = db.vitaminsCheckedOn(date).has(v.id);
     if (!isChecked && done + 1 === total) haptic.success();
     else haptic.tap();
     db.setVitaminChecked(v.id, date, !isChecked);
@@ -93,7 +106,6 @@ export default function VitaminsScreen() {
     );
   };
 
-  const isToday = date === today();
   const suggestions = SUGGESTIONS.filter(
     (s) => !allVitamins.some((v) => v.name.toLowerCase() === s.toLowerCase())
   );
@@ -104,8 +116,9 @@ export default function VitaminsScreen() {
         title="Vitamins"
         subtitle={streak > 0 ? `${streak}-day streak going` : 'Check them off as you take them'}
         right={
-          allVitamins.length > 0 ? (
+          isToday && allVitamins.length > 0 ? (
             <IconButton
+              label={managing ? 'Finish managing vitamins' : 'Manage vitamins'}
               name={managing ? 'check' : 'tune'}
               onPress={() => {
                 haptic.tap();
@@ -117,12 +130,18 @@ export default function VitaminsScreen() {
         }
       />
 
+      {!isToday && (
+        <View style={styles.history}>
+          <Text style={styles.dateLabel}>Editing {formatDate(date)}</Text>
+          <TextButton label="Return to today" onPress={() => setDate(today())} />
+        </View>
+      )}
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {total > 0 && (
+        {(total > 0 || !isToday) && (
           <AnimatedIn>
             <Card style={styles.heroCard} level={2}>
               <View style={styles.dateRow}>
-                <PressableScale onPress={() => setDate(addDays(date, -1))} scaleTo={0.85} hitSlop={6}>
+                <PressableScale accessibilityLabel="Previous day" onPress={() => setDate(addDays(date, -1))} scaleTo={0.85} hitSlop={6}>
                   <View style={styles.dateBtn}>
                     <Icon name="chevron-left" size={20} color={theme.accent} />
                   </View>
@@ -131,7 +150,7 @@ export default function VitaminsScreen() {
                   {isToday ? 'Today' : relativeDay(date)}
                 </Text>
                 <PressableScale
-                  onPress={() => !isToday && setDate(addDays(date, 1))}
+                  accessibilityLabel="Next day" disabled={isToday} onPress={() => !isToday && setDate(addDays(date, 1))}
                   scaleTo={0.85}
                   hitSlop={6}
                 >
@@ -141,36 +160,40 @@ export default function VitaminsScreen() {
                 </PressableScale>
               </View>
 
-              <View style={styles.heroBody}>
-                <ProgressRing
-                  progress={total === 0 ? 0 : done / total}
-                  size={92}
-                  thickness={10}
-                  color={allDone ? theme.success : theme.accent}
-                >
-                  <View style={{ alignItems: 'center' }}>
-                    <Text style={[styles.ringNumber, allDone && { color: theme.success }]}>
-                      {done}
+              {legacy || total === 0 ? (
+                <Text style={styles.heroSub}>{done} recorded. No checklist saved for this date.</Text>
+              ) : (
+                <View style={styles.heroBody}>
+                  <ProgressRing
+                    progress={total === 0 ? 0 : done / total}
+                    size={92}
+                    thickness={10}
+                    color={allDone ? theme.success : theme.accent}
+                  >
+                    <View style={{ alignItems: 'center' }}>
+                      <Text style={[styles.ringNumber, allDone && { color: theme.success }]}>
+                        {done}
+                      </Text>
+                      <Text style={styles.ringTotal}>of {total}</Text>
+                    </View>
+                  </ProgressRing>
+                  <View style={styles.heroText}>
+                    <Text style={styles.heroTitle}>
+                      {allDone ? 'All done!' : `${total - done} to go`}
                     </Text>
-                    <Text style={styles.ringTotal}>of {total}</Text>
+                    <Text style={styles.heroSub}>
+                      {allDone
+                        ? isToday
+                          ? 'Every one checked off today.'
+                          : `Everything was taken on ${formatDateShort(date)}.`
+                        : 'Tap a card below as you take each one.'}
+                    </Text>
+                    {streak > 0 && (
+                      <Badge icon="fire" label={`${streak}-day streak`} color={theme.star} style={{ marginTop: S.sm }} />
+                    )}
                   </View>
-                </ProgressRing>
-                <View style={styles.heroText}>
-                  <Text style={styles.heroTitle}>
-                    {allDone ? 'All done!' : `${total - done} to go`}
-                  </Text>
-                  <Text style={styles.heroSub}>
-                    {allDone
-                      ? isToday
-                        ? 'Every one checked off today.'
-                        : `Everything was taken on ${formatDateShort(date)}.`
-                      : 'Tap a card below as you take each one.'}
-                  </Text>
-                  {streak > 0 && (
-                    <Badge icon="fire" label={`${streak}-day streak`} color={theme.star} style={{ marginTop: S.sm }} />
-                  )}
                 </View>
-              </View>
+              )}
             </Card>
           </AnimatedIn>
         )}
@@ -187,6 +210,7 @@ export default function VitaminsScreen() {
             {vitamins.map((v) => (
               <VitaminRow
                 key={v.id}
+                date={date}
                 vitamin={v}
                 checked={checked.has(v.id)}
                 managing={managing}
@@ -198,7 +222,15 @@ export default function VitaminsScreen() {
           </AnimatedIn>
         )}
 
-        <AnimatedIn delay={110}>
+        {!isToday && otherItems.length > 0 && (
+          <View>
+            <SectionTitle>Record another item for this date</SectionTitle>
+            {otherItems.map(item => (
+              <TextButton key={item.id} label={`Add ${item.name}`} onPress={() => toggle(item)} />
+            ))}
+          </View>
+        )}
+        {isToday && <AnimatedIn delay={110}>
           <SectionTitle style={{ marginTop: S.lg }}>Add one</SectionTitle>
           <View style={styles.addRow}>
             <Input
@@ -209,7 +241,7 @@ export default function VitaminsScreen() {
               returnKeyType="done"
               style={{ flex: 1, minHeight: 52 }}
             />
-            <PressableScale onPress={() => add(newName)} scaleTo={0.92}>
+            <PressableScale accessibilityLabel="Add vitamin" onPress={() => add(newName)} scaleTo={0.92}>
               <View
                 style={[
                   styles.addBtn,
@@ -237,13 +269,14 @@ export default function VitaminsScreen() {
               ))}
             </View>
           )}
-        </AnimatedIn>
+        </AnimatedIn>}
       </ScrollView>
     </View>
   );
 }
 
 function VitaminRow({
+  date,
   vitamin,
   checked,
   managing,
@@ -251,6 +284,7 @@ function VitaminRow({
   onRemove,
   onActivate,
 }: {
+  date: string;
   vitamin: Vitamin;
   checked: boolean;
   managing: boolean;
@@ -260,7 +294,7 @@ function VitaminRow({
 }) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
-  const inactive = vitamin.active === 0;
+  const inactive = managing && vitamin.active === 0;
 
   const fill = useRef(new Animated.Value(checked ? 1 : 0)).current;
   useEffect(() => {
@@ -276,6 +310,9 @@ function VitaminRow({
 
   return (
     <Card
+      accessibilityLabel={`${vitamin.name}, ${formatDate(date)}`}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked }}
       onPress={managing ? undefined : onToggle}
       style={[
         styles.vitaminCard,
@@ -320,6 +357,7 @@ const createStyles = (theme: Palette) =>
     screen: { flex: 1, backgroundColor: theme.background },
     content: { padding: S.lg, paddingTop: S.md, paddingBottom: S.xxl },
 
+    history: { alignItems: 'center', paddingBottom: S.sm },
     heroCard: { marginBottom: S.lg, paddingBottom: S.xl },
     dateRow: {
       flexDirection: 'row',
