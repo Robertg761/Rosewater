@@ -103,7 +103,7 @@ export async function scheduleTrimReminder(weeks: number): Promise<void> {
     identifier: TRIM_ID,
     content: {
       title: 'Trim check ✂️',
-      body: `It's been about ${weeks} weeks — time to think about a trim.`,
+      body: 'Your recurring trim reminder is here. Check your last trim before booking.',
     },
     trigger: {
       type: N.SchedulableTriggerInputTypes.TIME_INTERVAL,
@@ -124,4 +124,34 @@ export async function cancelVitaminReminder(): Promise<void> {
 
 export async function cancelTrimReminder(): Promise<void> {
   await getModule()?.cancelScheduledNotificationAsync(TRIM_ID);
+}
+
+export const reminders = {
+  wash: { id: WASH_ID, schedule: scheduleWashReminder, cancel: cancelWashReminder },
+  vitamin: { id: VITAMIN_ID, schedule: (hour: number) => scheduleVitaminReminder(hour, 0), cancel: cancelVitaminReminder },
+  trim: { id: TRIM_ID, schedule: scheduleTrimReminder, cancel: cancelTrimReminder },
+};
+export type Reminder = keyof typeof reminders;
+
+export async function reminderStatus() {
+  const N = getModule();
+  if (!N) throw new Error('Reminders unavailable');
+  const [requests, permissions] = await Promise.all([
+    N.getAllScheduledNotificationsAsync(), N.getPermissionsAsync(),
+  ]);
+  const channel = Platform.OS === 'android' ? await N.getNotificationChannelAsync('reminders') : null;
+  return {
+    ids: new Set(requests.map(request => request.identifier)),
+    allowed: permissions.granted && channel?.importance !== N.AndroidImportance.NONE,
+  };
+}
+
+export async function applyReminder(kind: Reminder, enabled: boolean, value: number) {
+  const reminder = reminders[kind];
+  if (enabled) await reminder.schedule(value);
+  else await reminder.cancel();
+  const status = await reminderStatus();
+  if (status.ids.has(reminder.id) !== enabled || (enabled && !status.allowed)) {
+    throw new Error('Could not verify schedule');
+  }
 }

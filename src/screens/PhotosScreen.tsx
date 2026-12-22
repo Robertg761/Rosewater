@@ -71,7 +71,13 @@ export default function PhotosScreen() {
   const addPhoto = async (fromCamera: boolean) => {
     const uri = await captureAndStorePhoto(fromCamera);
     if (uri) {
-      db.insertPhoto({ date: today(), uri, note: '', entryId: null });
+      try {
+        db.insertPhoto({ date: today(), uri, note: '', entryId: null });
+      } catch {
+        removeStoredPhoto(uri);
+        appAlert('Could not save photo', 'Check available storage and try again.');
+        return;
+      }
       haptic.success();
       reload();
     }
@@ -125,6 +131,7 @@ export default function PhotosScreen() {
         right={
           photos.length >= 2 ? (
             <IconButton
+              label={compareMode ? 'End comparison' : 'Compare photos'}
               name={compareMode ? 'close' : 'compare-horizontal'}
               onPress={() => {
                 haptic.tap();
@@ -234,6 +241,7 @@ export default function PhotosScreen() {
                   <Text style={styles.viewerDate}>{formatDate(viewing.date)}</Text>
                 </View>
                 <IconButton
+                  label="Close photo"
                   name="close"
                   onPress={() => setViewing(null)}
                   background="rgba(255,255,255,0.16)"

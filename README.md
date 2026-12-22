@@ -12,7 +12,7 @@ A simple, private Android app for tracking hair care: wash days, products, vitam
 - **Progress photos** — photo journal with a side-by-side compare view.
 - **Reminders** — wash day (every N days), daily vitamins (pick the hour), and trims (every N weeks).
 - **Themes** — five palettes to pick from in Settings (Rosewater, Lavender, Fresh Mint, Sunset, and a dark Midnight), applied instantly and remembered. Springy micro-animations throughout (button presses, star ratings, checkbox pops, staggered card entrances).
-- **Export** — one tap dumps all data to a JSON file via the Android share sheet.
+- **Export** — save a verified folder with progress photos and a versioned JSON manifest, or export just the JSON records. Pick a trusted destination because notes and medication history are included.
 
 ## Tech
 
@@ -34,6 +34,17 @@ npm run android    # or launch directly on a connected device/emulator
 To install it permanently on a phone (with working notifications), grab the latest signed APK
 from [GitHub Releases](https://github.com/Robertg761/Rosewater/releases) — or cut a new release
 as described below.
+
+## Checks
+
+Run `npm ci`, `npx tsc --noEmit`, `npm test` (Node 24) and `npm --prefix report-api test`.
+The regression tests use in-memory SQLite and mock native photo and notification APIs.
+Before shipping, use an installed Android build to check the following.
+
+- Backfill yesterday, then open Today’s vitamins from Home. Repeat across midnight and after a widget change.
+- Block and restore notifications, change a reminder, and check Android delivery. Wash and trim intervals repeat from scheduling independently of logs.
+- Test the folder picker with a camera picture, then open the exported files off-device. Confirm that the relative filenames in `records.json` match the pictures. The app does not automatically import this folder.
+- Use TalkBack and large text to navigate dates, rate an entry and check a vitamin.
 
 ## Releases & updates
 

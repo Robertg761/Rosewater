@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import { File, Paths } from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
+import { useDailyRefresh } from '../useDailyRefresh';
+import { shareRecords, saveRecords } from '../exportRecords';
 import Constants from 'expo-constants';
 import * as db from '../db';
 import * as notif from '../notifications';
@@ -37,97 +37,94 @@ export default function SettingsScreen() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
 
-  // Persist values only. Scheduling happens exclusively in the user-driven
-  // handlers below: interval triggers restart their countdown when
-  // re-created, so re-scheduling on every mount would keep pushing
-  // wash/trim reminders into the future and they'd never fire.
-  useEffect(() => {
-    db.setSetting('washReminderOn', washOn ? '1' : '0');
-    db.setSetting('washReminderDays', String(washDays));
-  }, [washOn, washDays]);
+  const [busy, setBusy] = useState(false);
+  const [warning, setWarning] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const pending = useRef(false);
+  const generation = useRef(0);
 
-  useEffect(() => {
-    db.setSetting('vitaminReminderOn', vitaminOn ? '1' : '0');
-    db.setSetting('vitaminReminderHour', String(vitaminHour));
-  }, [vitaminOn, vitaminHour]);
-
-  useEffect(() => {
-    db.setSetting('trimReminderOn', trimOn ? '1' : '0');
-    db.setSetting('trimReminderWeeks', String(trimWeeks));
-  }, [trimOn, trimWeeks]);
-
-  const ensurePermission = async (): Promise<boolean> => {
-    if (!notif.remindersAvailable()) {
-      appAlert(
-        'Not available in preview',
-        'Reminders are disabled in the Expo Go preview. They will work in the installed app build.'
-      );
-      return false;
-    }
-    const granted = await notif.setupNotifications();
-    if (!granted) {
-      appAlert(
-        'Notifications blocked',
-        'Allow notifications for this app in Android settings to use reminders.'
-      );
-      return false;
-    }
-    return true;
-  };
-
-  const toggleWash = async (on: boolean) => {
-    if (on && !(await ensurePermission())) return;
-    haptic.tap();
-    setWashOn(on);
-    (on ? notif.scheduleWashReminder(washDays) : notif.cancelWashReminder()).catch(() => {});
-  };
-
-  const toggleVitamin = async (on: boolean) => {
-    if (on && !(await ensurePermission())) return;
-    haptic.tap();
-    setVitaminOn(on);
-    (on ? notif.scheduleVitaminReminder(vitaminHour, 0) : notif.cancelVitaminReminder()).catch(() => {});
-  };
-
-  const toggleTrim = async (on: boolean) => {
-    if (on && !(await ensurePermission())) return;
-    haptic.tap();
-    setTrimOn(on);
-    (on ? notif.scheduleTrimReminder(trimWeeks) : notif.cancelTrimReminder()).catch(() => {});
-  };
-
-  const changeWashDays = (days: number) => {
-    setWashDays(days);
-    if (washOn) notif.scheduleWashReminder(days).catch(() => {});
-  };
-
-  const changeVitaminHour = (hour: number) => {
-    setVitaminHour(hour);
-    if (vitaminOn) notif.scheduleVitaminReminder(hour, 0).catch(() => {});
-  };
-
-  const changeTrimWeeks = (weeks: number) => {
-    setTrimWeeks(weeks);
-    if (trimOn) notif.scheduleTrimReminder(weeks).catch(() => {});
-  };
-
-  const exportData = async () => {
+  // Observing the system must never restart its interval countdowns.
+  const reconcile = useCallback(async () => {
+    if (pending.current || !notif.remindersAvailable()) return;
+    const request = ++generation.current;
     try {
-      const json = db.exportAllData();
-      const file = new File(Paths.cache, 'rosewater-export.json');
-      if (file.exists) file.delete();
-      file.create();
-      file.write(json);
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(file.uri, {
-          mimeType: 'application/json',
-          dialogTitle: 'Export hair care data',
-        });
-      } else {
-        appAlert('Saved', `Export written to:\n${file.uri}`);
+      const { ids, allowed } = await notif.reminderStatus();
+      if (request !== generation.current) return;
+      const changes = [
+        ['wash', setWashOn], ['vitamin', setVitaminOn], ['trim', setTrimOn],
+      ] as const;
+      let missing = false;
+      for (const [kind, setOn] of changes) {
+        const scheduled = ids.has(notif.reminders[kind].id);
+        if (!scheduled && db.getSetting(kind + 'ReminderOn', '0') === '1') missing = true;
+        setOn(scheduled);
       }
-    } catch (e) {
-      appAlert('Export failed', String(e));
+      setWarning(!allowed && ids.size ? 'Reminders are blocked. Enable notifications in Android settings.'
+        : missing ? 'A reminder is inactive. Switch it on again to retry.' : '');
+    } catch {
+      if (request === generation.current) setWarning('Unable to verify reminder status. Check your notification settings.');
+    }
+  }, []);
+  useDailyRefresh(reconcile);
+
+  const change = async (kind: notif.Reminder, on: boolean, value: number) => {
+    if (pending.current) return;
+    const [wasOn, previous, setOn, setValue, key] = ({
+      wash: [washOn, washDays, setWashOn, setWashDays, 'washReminderDays'],
+      vitamin: [vitaminOn, vitaminHour, setVitaminOn, setVitaminHour, 'vitaminReminderHour'],
+      trim: [trimOn, trimWeeks, setTrimOn, setTrimWeeks, 'trimReminderWeeks'],
+    } as const)[kind];
+    if (wasOn === on && value === previous) return;
+    pending.current = true;
+    generation.current++;
+    setBusy(true);
+    try {
+      if (!notif.remindersAvailable()) {
+        appAlert('Not available in preview', 'Use the installed Android app to set reminders.');
+        return;
+      }
+      if (on && !(await notif.setupNotifications())) {
+        appAlert('Notifications blocked', 'Allow notifications for Rosewater in Android settings.');
+        return;
+      }
+      try {
+        await notif.applyReminder(kind, on, value);
+      } catch {
+        try {
+          await notif.applyReminder(kind, wasOn, previous);
+          appAlert('Reminder unchanged', 'The change failed. The previous setting was restored.');
+        } catch {
+          appAlert('Check your reminder', 'The change and recovery could not be verified. Check Android permissions and try again.');
+        }
+        return;
+      }
+      db.setSetting(kind + 'ReminderOn', on ? '1' : '0');
+      db.setSetting(key, String(value));
+      setOn(on);
+      setValue(value);
+      haptic.tap();
+    } catch {
+      appAlert('Reminder error', 'Unable to save this setting. Check notifications and try again.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
+      void reconcile();
+    }
+  };
+
+  const exportData = async (mode: 'share' | 'records' | 'photos') => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      if (mode === 'share') await shareRecords();
+      else {
+        const folder = await saveRecords(mode === 'photos');
+        appAlert('Export verified', `Saved in ${folder} in your chosen location.`);
+      }
+    } catch (error) {
+      if (!/cancel/i.test(String(error))) appAlert('Export incomplete', String(error));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -216,38 +213,43 @@ export default function SettingsScreen() {
 
         <AnimatedIn delay={60}>
           <SectionTitle style={{ marginTop: S.lg }}>Reminders</SectionTitle>
+          {!!warning && <Text accessibilityLiveRegion="polite" style={styles.dataText}>{warning}</Text>}
+          {busy && <Text accessibilityLiveRegion="polite" style={styles.dataText}>Checking schedule…</Text>}
 
           <ReminderCard
+            busy={busy}
             icon="shower-head"
             title="Wash day"
-            description="A nudge when it's been a while since your last wash."
+            description="Repeats from when you set it, independent of wash logs."
             on={washOn}
-            onToggle={toggleWash}
+            onToggle={on => change('wash', on, washDays)}
             stepperLabel={`Every ${washDays} day${washDays === 1 ? '' : 's'}`}
-            onDecrement={() => changeWashDays(Math.max(1, washDays - 1))}
-            onIncrement={() => changeWashDays(Math.min(21, washDays + 1))}
+            onDecrement={() => change('wash', true, Math.max(1, washDays - 1))}
+            onIncrement={() => change('wash', true, Math.min(21, washDays + 1))}
           />
 
           <ReminderCard
+            busy={busy}
             icon="pill"
             title="Daily vitamins"
             description="One ping a day to check off your list."
             on={vitaminOn}
-            onToggle={toggleVitamin}
+            onToggle={on => change('vitamin', on, vitaminHour)}
             stepperLabel={`At ${String(vitaminHour).padStart(2, '0')}:00`}
-            onDecrement={() => changeVitaminHour((vitaminHour + 23) % 24)}
-            onIncrement={() => changeVitaminHour((vitaminHour + 1) % 24)}
+            onDecrement={() => change('vitamin', true, (vitaminHour + 23) % 24)}
+            onIncrement={() => change('vitamin', true, (vitaminHour + 1) % 24)}
           />
 
           <ReminderCard
+            busy={busy}
             icon="content-cut"
             title="Trim"
-            description="Most people book one every six to eight weeks."
+            description="Repeats from when you set it, independent of trim logs."
             on={trimOn}
-            onToggle={toggleTrim}
+            onToggle={on => change('trim', on, trimWeeks)}
             stepperLabel={`Every ${trimWeeks} weeks`}
-            onDecrement={() => changeTrimWeeks(Math.max(4, trimWeeks - 1))}
-            onIncrement={() => changeTrimWeeks(Math.min(16, trimWeeks + 1))}
+            onDecrement={() => change('trim', true, Math.max(4, trimWeeks - 1))}
+            onIncrement={() => change('trim', true, Math.min(16, trimWeeks + 1))}
           />
         </AnimatedIn>
 
@@ -257,16 +259,28 @@ export default function SettingsScreen() {
             <View style={styles.dataRow}>
               <IconBubble name="shield-lock-outline" size={40} />
               <Text style={styles.dataText}>
-                Everything lives on this phone only — no account, no cloud, no ads. Export a copy any
-                time.
+                Exports include personal notes and medication history. Only share with someone you trust.
+                JSON alone excludes pictures. Save a folder with photos for a portable copy.
               </Text>
             </View>
             <PrimaryButton
-              label="Export all data"
+              label={exporting ? 'Exporting…' : 'Save records and photos'}
+              icon="folder-outline"
+              disabled={exporting}
+              onPress={() => exportData('photos')}
+              style={{ marginTop: S.lg }}
+            />
+            <PrimaryButton
+              label="Export records (JSON)"
               icon="tray-arrow-up"
               variant="soft"
-              onPress={exportData}
-              style={{ marginTop: S.lg }}
+              disabled={exporting}
+              onPress={() => appAlert('Export without photos?', 'Includes notes and medication history. Photos stay on this phone.', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Save to folder', onPress: () => exportData('records') },
+                { text: 'Share JSON', onPress: () => exportData('share') },
+              ])}
+              style={{ marginTop: S.sm }}
             />
           </Card>
         </AnimatedIn>
@@ -332,6 +346,7 @@ function ReminderCard({
   title,
   description,
   on,
+  busy,
   onToggle,
   stepperLabel,
   onDecrement,
@@ -341,6 +356,7 @@ function ReminderCard({
   title: string;
   description: string;
   on: boolean;
+  busy: boolean;
   onToggle: (v: boolean) => void;
   stepperLabel: string;
   onDecrement: () => void;
@@ -357,6 +373,8 @@ function ReminderCard({
           <Text style={styles.reminderDesc}>{description}</Text>
         </View>
         <Switch
+          disabled={busy}
+          accessibilityLabel={title}
           value={on}
           onValueChange={onToggle}
           trackColor={{ true: theme.accent, false: theme.borderStrong }}
@@ -366,13 +384,13 @@ function ReminderCard({
       {on && (
         <AnimatedIn distance={6}>
           <View style={styles.stepperRow}>
-            <PressableScale onPress={onDecrement} scaleTo={0.85} hitSlop={6}>
+            <PressableScale accessibilityLabel={`Decrease ${title}`} disabled={busy} onPress={onDecrement} scaleTo={0.85} hitSlop={6}>
               <View style={styles.stepperBtn}>
                 <Icon name="minus" size={20} color={theme.accent} />
               </View>
             </PressableScale>
             <Text style={styles.stepperLabel}>{stepperLabel}</Text>
-            <PressableScale onPress={onIncrement} scaleTo={0.85} hitSlop={6}>
+            <PressableScale accessibilityLabel={`Increase ${title}`} disabled={busy} onPress={onIncrement} scaleTo={0.85} hitSlop={6}>
               <View style={styles.stepperBtn}>
                 <Icon name="plus" size={20} color={theme.accent} />
               </View>

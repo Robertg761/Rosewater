@@ -1,6 +1,7 @@
+import { today } from './dates';
 import * as SQLite from 'expo-sqlite';
 import { Entry, EntryWithDetails, Photo, Product, Vitamin } from './types';
-import { entryTypeOrder, WASH_TYPES } from './theme';
+import { entryTypeOrder } from './theme';
 import { refreshWidgets } from './widgets';
 
 const db = SQLite.openDatabaseSync('rosewater.db');
@@ -36,6 +37,12 @@ export function initDb(): void {
       active INTEGER NOT NULL DEFAULT 1,
       sort INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS vitamin_periods (
+      vitamin_id INTEGER NOT NULL REFERENCES vitamins(id) ON DELETE CASCADE,
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+      PRIMARY KEY (vitamin_id, start_date)
+    );
     CREATE TABLE IF NOT EXISTS vitamin_log (
       vitamin_id INTEGER NOT NULL REFERENCES vitamins(id) ON DELETE CASCADE,
       date TEXT NOT NULL,
@@ -55,6 +62,14 @@ export function initDb(): void {
     CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
     CREATE INDEX IF NOT EXISTS idx_photos_date ON photos(date);
   `);
+  // Only claim a historical roster from the day tracking actually started.
+  if (!getSetting('rosterStart', '')) {
+    const start = today();
+    db.withTransactionSync(() => {
+      db.runSync('INSERT INTO vitamin_periods (vitamin_id, start_date) SELECT id, ? FROM vitamins WHERE active = 1', [start]);
+      setSetting('rosterStart', start);
+    });
+  }
 }
 
 // An entry can record several activities. They live comma-separated in the
@@ -103,8 +118,8 @@ function attachDetails(entries: Entry[]): EntryWithDetails[] {
 
 export function listEntries(limit = 200): EntryWithDetails[] {
   const rows = db.getAllSync<any>(
-    'SELECT * FROM entries ORDER BY date DESC, id DESC LIMIT ?',
-    [limit]
+    'SELECT * FROM entries WHERE date <= ? ORDER BY date DESC, id DESC LIMIT ?',
+    [today(), limit]
   );
   return attachDetails(rows.map(rowToEntry));
 }
@@ -124,36 +139,34 @@ export function getEntry(id: number): EntryWithDetails | null {
   return attachDetails([rowToEntry(row)])[0];
 }
 
-export function insertEntry(
+export function saveEntry(
+  entryId: number | undefined,
   e: { date: string; types: string[]; rating: number | null; note: string },
-  productIds: number[]
-): number {
-  const res = db.runSync(
-    'INSERT INTO entries (date, type, rating, note) VALUES (?, ?, ?, ?)',
-    [e.date, joinTypes(e.types), e.rating, e.note]
-  );
-  const id = res.lastInsertRowId;
-  setEntryProducts(id, productIds);
-  refreshWidgets();
-  return id;
-}
-
-export function updateEntry(
-  id: number,
-  e: { date: string; types: string[]; rating: number | null; note: string },
-  productIds: number[]
+  productIds: number[],
+  newPhotos: string[]
 ): void {
-  db.runSync('UPDATE entries SET date = ?, type = ?, rating = ?, note = ? WHERE id = ?', [
-    e.date, joinTypes(e.types), e.rating, e.note, id,
-  ]);
-  // Keep linked photos on the same day as their entry
-  db.runSync('UPDATE photos SET date = ? WHERE entry_id = ?', [e.date, id]);
-  setEntryProducts(id, productIds);
+  if (e.date > today()) throw new Error('Choose today or an earlier day.');
+  db.withTransactionSync(() => {
+    const values = [e.date, joinTypes(e.types), e.rating, e.note];
+    let id = entryId;
+    if (id == null) {
+      id = db.runSync('INSERT INTO entries (date, type, rating, note) VALUES (?, ?, ?, ?)', values).lastInsertRowId;
+    } else {
+      const result = db.runSync('UPDATE entries SET date = ?, type = ?, rating = ?, note = ? WHERE id = ?', [...values, id]);
+      if (!result.changes) throw new Error('Entry no longer exists');
+      db.runSync('UPDATE photos SET date = ? WHERE entry_id = ?', [e.date, id]);
+    }
+    setEntryProducts(id, productIds);
+    for (const uri of newPhotos) insertPhoto({ date: e.date, uri, note: '', entryId: id });
+  });
   refreshWidgets();
 }
 
-export function deleteEntry(id: number): void {
-  db.runSync('DELETE FROM entries WHERE id = ?', [id]);
+export function deleteEntry(id: number, deletePhotos = false): void {
+  db.withTransactionSync(() => {
+    if (deletePhotos) db.runSync('DELETE FROM photos WHERE entry_id = ?', [id]);
+    db.runSync('DELETE FROM entries WHERE id = ?', [id]);
+  });
   refreshWidgets();
 }
 
@@ -166,17 +179,19 @@ function setEntryProducts(entryId: number, productIds: number[]): void {
   }
 }
 
-export function lastDateOfTypes(types: string[]): string | null {
-  const conditions = types.map(() => `(',' || type || ',') LIKE ?`).join(' OR ');
-  const row = db.getFirstSync<any>(
-    `SELECT MAX(date) AS d FROM entries WHERE ${conditions}`,
-    types.map((t) => `%,${t},%`)
+export function latestEntryOfTypes(types: string[]): Entry | null {
+  const conditions = types.map(() => "(',' || type || ',') LIKE ?").join(' OR ');
+  const row = db.getFirstSync(
+    `SELECT * FROM entries WHERE date <= ? AND (${conditions}) ORDER BY date DESC, id DESC LIMIT 1`,
+    [today(), ...types.map(t => `%,${t},%`)]
   );
-  return row?.d ?? null;
+  return row ? rowToEntry(row) : null;
 }
 
-export function lastWashDate(): string | null {
-  return lastDateOfTypes(WASH_TYPES);
+export function photoSummary() {
+  return db.getFirstSync<{ count: number; latest: string | null }>(
+    'SELECT COUNT(*) AS count, MAX(date) AS latest FROM photos WHERE date <= ?', [today()]
+  )!;
 }
 
 // Products
@@ -221,11 +236,22 @@ export function listVitamins(activeOnly = true): Vitamin[] {
   );
 }
 
-export function insertVitamin(name: string): number {
-  const row = db.getFirstSync<any>('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM vitamins');
-  const res = db.runSync('INSERT INTO vitamins (name, sort) VALUES (?, ?)', [name, row.s]);
+export function vitaminsForDate(day: string): Vitamin[] {
+  if (day === today()) return listVitamins();
+  return db.getAllSync<Vitamin>(`
+    SELECT * FROM vitamins WHERE id IN (
+      SELECT vitamin_id FROM vitamin_periods
+      WHERE start_date <= ? AND (end_date IS NULL OR end_date > ?)
+      UNION SELECT vitamin_id FROM vitamin_log WHERE date = ?
+    ) ORDER BY sort, id`, [day, day, day]);
+}
+
+export function insertVitamin(name: string): void {
+  db.withTransactionSync(() => {
+    const result = db.runSync('INSERT INTO vitamins (name, sort) SELECT ?, COALESCE(MAX(sort), 0) + 1 FROM vitamins', [name]);
+    db.runSync('INSERT INTO vitamin_periods (vitamin_id, start_date) VALUES (?, ?)', [result.lastInsertRowId, today()]);
+  });
   refreshWidgets();
-  return res.lastInsertRowId;
 }
 
 export function renameVitamin(id: number, name: string): void {
@@ -234,7 +260,16 @@ export function renameVitamin(id: number, name: string): void {
 }
 
 export function setVitaminActive(id: number, active: boolean): void {
-  db.runSync('UPDATE vitamins SET active = ? WHERE id = ?', [active ? 1 : 0, id]);
+  db.withTransactionSync(() => {
+    const day = today();
+    const result = db.runSync('UPDATE vitamins SET active = ? WHERE id = ? AND active != ?', [Number(active), id, Number(active)]);
+    if (!result.changes) return;
+    if (active) {
+      db.runSync('INSERT OR REPLACE INTO vitamin_periods (vitamin_id, start_date) VALUES (?, ?)', [id, day]);
+    } else {
+      db.runSync('UPDATE vitamin_periods SET end_date = ? WHERE vitamin_id = ? AND end_date IS NULL', [day, id]);
+    }
+  });
   refreshWidgets();
 }
 
@@ -343,6 +378,7 @@ export function exportAllData(): string {
     entryProducts: db.getAllSync('SELECT * FROM entry_products'),
     products: db.getAllSync('SELECT * FROM products'),
     vitamins: db.getAllSync('SELECT * FROM vitamins'),
+    vitaminPeriods: db.getAllSync('SELECT * FROM vitamin_periods'),
     vitaminLog: db.getAllSync('SELECT * FROM vitamin_log ORDER BY date'),
     photos: db.getAllSync('SELECT * FROM photos ORDER BY date'),
     settings: db.getAllSync('SELECT * FROM settings'),

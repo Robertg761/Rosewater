@@ -1,3 +1,5 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
+
 export interface Entry {
   id: number;
   date: string; // YYYY-MM-DD
@@ -38,7 +40,7 @@ export interface Photo {
 }
 
 export type RootStackParamList = {
-  Tabs: undefined;
+  Tabs: NavigatorScreenParams<TabParamList> | undefined;
   LogEntry: { entryId?: number; date?: string } | undefined;
   Photos: undefined;
 };
@@ -47,6 +49,6 @@ export type TabParamList = {
   Home: undefined;
   Calendar: undefined;
   Shelf: undefined;
-  Vitamins: undefined;
+  Vitamins: { date?: string } | undefined;
   Settings: undefined;
 };

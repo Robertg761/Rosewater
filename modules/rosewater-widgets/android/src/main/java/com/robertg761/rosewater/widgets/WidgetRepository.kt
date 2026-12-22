@@ -123,8 +123,8 @@ object WidgetRepository {
 
   private fun lastDateOfTypes(db: SQLiteDatabase, types: List<String>): String? =
     db.rawQuery(
-      "SELECT MAX(date) FROM entries WHERE ${typeClause(types)}",
-      typeArgs(types)
+      "SELECT MAX(date) FROM entries WHERE date <= ? AND (${typeClause(types)})",
+      arrayOf(Dates.today()) + typeArgs(types)
     ).use { c ->
       if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
     }
@@ -135,9 +135,9 @@ object WidgetRepository {
     types: List<String>
   ): Pair<String, List<String>>? =
     db.rawQuery(
-      "SELECT date, type FROM entries WHERE ${typeClause(types)} " +
+      "SELECT date, type FROM entries WHERE date <= ? AND (${typeClause(types)}) " +
         "ORDER BY date DESC, id DESC LIMIT 1",
-      typeArgs(types)
+      arrayOf(Dates.today()) + typeArgs(types)
     ).use { c ->
       if (!c.moveToFirst()) return@use null
       c.getString(0) to c.getString(1).split(",").filter { it.isNotEmpty() }
